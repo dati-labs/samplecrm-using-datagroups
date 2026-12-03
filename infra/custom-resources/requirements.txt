@@ -1,0 +1,2 @@
+# The Lambda runtime may ship a botocore older than 1.44.18, the first release with the data group operations.
+boto3==1.44.18

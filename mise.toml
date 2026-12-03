@@ -1,0 +1,128 @@
+[tools]
+python = "3.15.2"
+uv = "0.13.5"
+node = "24.23.0"
+# Data group commands require AWS CLI 2.43.2 or later.
+aws-cli = "2.43.2"
+
+[env]
+_.python.venv = { path = ".venv", create = true }
+AWS_REGION = "us-east-2"
+# Every RDS call (CLI and boto3) targets the Amazon RDS Database Preview Environment.
+AWS_ENDPOINT_URL_RDS = "https://rds-preview.us-east-2.amazonaws.com"
+
+[tasks."build:backend"]
+description = "Empacota as funções Lambda do backend com o pg8000 e o bundle de certificados do RDS"
+run = '''
+rm -rf build/backend && mkdir -p build/backend
+cp backend/src/*.py build/backend/
+uv pip install --quiet --target build/backend --python-platform aarch64-manylinux2014 --python-version 3.15 -r backend/requirements.txt
+# The global bundle holds the root CAs of the preview environment (Amazon RDS Preview us-east-2 Root CA).
+curl -fsSL -o build/backend/rds-ca-bundle.pem https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem
+'''
+
+[tasks."build:handlers"]
+description = "Empacota o custom resource do ambiente de preview com o boto3 que contém as operações de data group"
+run = '''
+rm -rf build/custom-resources && mkdir -p build/custom-resources
+cp infra/custom-resources/handler.py build/custom-resources/
+uv pip install --quiet --target build/custom-resources --python-platform aarch64-manylinux2014 --python-version 3.15 -r infra/custom-resources/requirements.txt
+'''
+
+[tasks."build:frontend"]
+description = "Gera o build de produção do frontend"
+dir = "frontend"
+run = "npm ci --no-audit --no-fund && npm run build"
+
+[tasks.build]
+description = "Gera os pacotes do backend, do custom resource e do frontend"
+depends = ["build:backend", "build:handlers", "build:frontend"]
+
+[tasks.test]
+description = "Executa os testes do backend e a verificação de tipos do CDK e do frontend"
+run = [
+  "PYTHONPATH=backend/src python -m unittest discover -s backend/tests",
+  "npm --prefix infra run typecheck",
+  "npm --prefix frontend run typecheck",
+]
+
+[tasks.bootstrap]
+description = "Prepara a conta para o CDK na região us-east-2 (uma única vez por conta)"
+depends = ["build"]
+dir = "infra"
+run = "npx cdk bootstrap"
+
+[tasks.deploy]
+description = "Implanta a stack SampleCrm na região us-east-2"
+depends = ["build"]
+dir = "infra"
+run = "npx cdk deploy --require-approval never"
+
+[tasks.destroy]
+description = "Remove a stack SampleCrm; execute antes o dg:restore-cleanup, se houver um cluster restaurado"
+dir = "infra"
+run = "npx cdk destroy --force"
+
+[tasks."demo:password"]
+description = "Mostra o endereço do CRM, os usuários e a senha da demonstração"
+run = "scripts/dg.sh password"
+
+[tasks."dg:status"]
+description = "Lista os data groups com cluster, status, chave KMS e data group endpoint"
+run = "scripts/dg.sh status"
+
+[tasks."dg:metrics"]
+description = "Mede conexões, transações por segundo e IOPS de cada data group numa amostra de 10 segundos"
+run = "scripts/dg.sh metrics"
+
+[tasks."dg:load"]
+description = "Inicia em segundo plano a carga sintética sobre o banco de um tenant"
+usage = '''
+arg "<tenant>" help="Tenant que recebe a carga"
+flag "--seconds <seconds>" default="300" help="Duração da carga, de 1 a 600 segundos"
+flag "--workers <workers>" default="16" help="Sessões simultâneas, de 1 a 32"
+'''
+run = 'scripts/dg.sh load "$usage_tenant" "$usage_seconds" "$usage_workers"'
+
+[tasks."dg:move"]
+description = "Move o data group de um tenant para outro cluster (prepare-move e execute-move)"
+usage = '''
+arg "<tenant>" help="Tenant cujo data group será movido"
+arg "<target>" help="Cluster de destino, como samplecrm-2"
+'''
+run = 'scripts/dg.sh move "$usage_tenant" "$usage_target"'
+
+[tasks."dg:events"]
+description = "Lista os eventos do RDS do data group de um tenant"
+usage = '''
+arg "<tenant>" help="Tenant do data group"
+flag "--minutes <minutes>" default="1440" help="Período consultado, em minutos"
+'''
+run = 'scripts/dg.sh events "$usage_tenant" "$usage_minutes"'
+
+[tasks."dg:restore-window"]
+description = "Mostra a janela de restauração do data group de um tenant"
+usage = 'arg "<tenant>" help="Tenant do data group"'
+run = 'scripts/dg.sh restore-window "$usage_tenant"'
+
+[tasks."dg:restore"]
+description = "Restaura somente o data group de um tenant no cluster samplecrm-restore, num instante anterior"
+usage = '''
+arg "<tenant>" help="Tenant do data group"
+arg "<time>" help="Instante da restauração em UTC, como 2026-12-03T15:04:05Z"
+'''
+run = 'scripts/dg.sh restore "$usage_tenant" "$usage_time"'
+
+[tasks."dg:switch-endpoint"]
+description = "Transfere o data group endpoint de um tenant do data group de um cluster para o de outro"
+usage = '''
+arg "<tenant>" help="Tenant do data group"
+arg "<from>" help="Cluster do data group que perde o endpoint, como samplecrm-1"
+arg "<to>" help="Cluster do data group que recebe o endpoint, como samplecrm-restore"
+'''
+run = 'scripts/dg.sh switch-endpoint "$usage_tenant" "$usage_from" "$usage_to"'
+
+[tasks."dg:restore-cleanup"]
+description = "Devolve o endpoint ao data group original e exclui o cluster samplecrm-restore"
+usage = 'arg "<tenant>" help="Tenant restaurado"'
+run = 'scripts/dg.sh restore-cleanup "$usage_tenant"'
